@@ -60,6 +60,14 @@ export function placeCourses(req: TrackRequirements | null, plan: PlanCourse[]):
   return placed;
 }
 
+// Credit hours of the courses in the plan. A few courses carry a range, such as "1 to 4".
+export function planHours(plan: PlanCourse[], credits: Record<string, string>): string {
+  const ranges = plan.map((c) => credits[c.id].split(' to ').map(Number));
+  const low = ranges.reduce((sum, r) => sum + r[0], 0);
+  const high = ranges.reduce((sum, r) => sum + r[r.length - 1], 0);
+  return low === high ? `${low}` : `${low} to ${high}`;
+}
+
 // The badge beside a course in the plan. Null before a track and year are chosen: until then
 // the tool cannot know what the course counts as.
 export function planLabel(course: PlanCourse, req: TrackRequirements | null, placed: Placement): string | null {
