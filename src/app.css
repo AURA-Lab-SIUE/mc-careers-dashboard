@@ -198,8 +198,6 @@ a:hover { text-decoration-thickness: 2px; }
   text-transform: uppercase;
 }
 
-.tier-intro { background: var(--grey-10); color: var(--grey-70); }
-.tier-intermediate { background: #fff3e0; color: #9a3600; }
 .tier-advanced { background: var(--accent-light); color: var(--accent-dark); }
 .tier-track { background: #e8eaf6; color: #283593; }
 
