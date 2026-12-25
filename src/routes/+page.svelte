@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PageData } from './$types';
   import WageDistributionChart from '$lib/components/WageDistributionChart.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
 
   export let data: PageData;
   const {
@@ -202,6 +202,20 @@
   $: currentQuestion = surveyPath[surveyStep];
   $: surveyTotalSteps = surveyPath.length;
 
+  // When a press replaces the part of the page the button was in, focus moves to
+  // the new heading. Otherwise it falls back to the top of the page, and a screen
+  // reader says nothing about what changed.
+  let announcement = '';
+  async function focusOn(id: string) {
+    await tick();
+    document.getElementById(id)?.focus();
+  }
+
+  function backSurvey() {
+    surveyStep--;
+    focusOn('survey-question');
+  }
+
   function answerSurvey(key: string, value: string) {
     surveyAnswers = { ...surveyAnswers, [key]: value };
     // If this was Q1, rebuild the path (branching happens here)
@@ -211,12 +225,14 @@
     if (surveyStep < surveyPath.length - 1) {
       surveyStep++;
     }
+    tick().then(() => focusOn(surveyComplete ? 'survey-results' : 'survey-question'));
   }
 
   function resetSurvey() {
     surveyStep = 0;
     surveyAnswers = {};
     surveyPath = buildSurveyPath();
+    focusOn('survey-question');
   }
 
   $: surveyComplete = surveyStep === surveyPath.length - 1 && Object.keys(surveyAnswers).length >= surveyPath.length;
@@ -701,6 +717,9 @@
   function addToPlan(courseKey: string, courseName: string, tier: string) {
     if (!planCourses.find(c => c.courseKey === courseKey)) {
       planCourses = [...planCourses, { courseKey, courseName, tier }];
+      announcement = `${courseKey.split(' - ')[0]} added to My Plan.`;
+    } else {
+      announcement = `${courseKey.split(' - ')[0]} is already in My Plan.`;
     }
   }
 
@@ -710,6 +729,14 @@
     const target = planCourses.find(c => c.courseKey === courseKey);
     if (target && target.required) return;
     planCourses = planCourses.filter(c => c.courseKey !== courseKey);
+    announcement = `${courseKey.split(' - ')[0]} removed from My Plan.`;
+    focusOn(planCourses.length ? 'my-plan' : 'plan-empty');
+  }
+
+  function clearPlan() {
+    planCourses = planCourses.filter(c => c.required);
+    announcement = 'Your chosen courses were cleared.';
+    focusOn(planCourses.length ? 'my-plan' : 'plan-empty');
   }
 
   function printPlan() {
@@ -727,6 +754,7 @@
       if (variant) onVariantClick(variant);
     }
     activeTab = 'career';
+    focusOn('career-detail');
   }
 
   // ── Helpers ────────────────────────────────────────
@@ -734,6 +762,12 @@
     if (score >= 70) return 'var(--production)';
     if (score >= 40) return '#ff9800';
     return 'var(--grey-50)';
+  }
+
+  // Text on the score circle: dark on orange, and the page color on the other two,
+  // which are dark fills in the light theme and light fills in the dark theme.
+  function scoreText(score: number): string {
+    return score >= 40 && score < 70 ? '#1a1a1a' : 'var(--white)';
   }
 
   function trackBadgeClass(track: string): string {
@@ -807,23 +841,24 @@
   </p>
 
   <!-- TABS -->
-  <div class="tabs" role="tablist">
-    <button class="tab" class:active={activeTab === 'discover'} on:click={() => activeTab = 'discover'} role="tab">
+  <nav class="tabs" aria-label="Career Pathfinder sections">
+    <button class="tab" class:active={activeTab === 'discover'} on:click={() => activeTab = 'discover'} aria-current={activeTab === 'discover' ? 'true' : undefined}>
       Discover
     </button>
-    <button class="tab" class:active={activeTab === 'career'} on:click={() => activeTab = 'career'} role="tab">
+    <button class="tab" class:active={activeTab === 'career'} on:click={() => activeTab = 'career'} aria-current={activeTab === 'career' ? 'true' : undefined}>
       Explore
     </button>
-    <button class="tab" class:active={activeTab === 'skill'} on:click={() => activeTab = 'skill'} role="tab">
+    <button class="tab" class:active={activeTab === 'skill'} on:click={() => activeTab = 'skill'} aria-current={activeTab === 'skill' ? 'true' : undefined}>
       By Skill
     </button>
-    <button class="tab" class:active={activeTab === 'salary'} on:click={() => activeTab = 'salary'} role="tab">
+    <button class="tab" class:active={activeTab === 'salary'} on:click={() => activeTab = 'salary'} aria-current={activeTab === 'salary' ? 'true' : undefined}>
       By Salary
     </button>
-    <button class="tab" class:active={activeTab === 'plan'} on:click={() => activeTab = 'plan'} role="tab">
-      Plan {#if planCourses.length}<span style="background:var(--accent);color:#fff;border-radius:50%;padding:0 6px;font-size:0.7rem;margin-left:4px;">{planCourses.length}</span>{/if}
+    <button class="tab" class:active={activeTab === 'plan'} on:click={() => activeTab = 'plan'} aria-current={activeTab === 'plan' ? 'true' : undefined}>
+      Plan {#if planCourses.length}<span class="sr-only">, courses in it: </span><span style="background:var(--accent-dark);color:var(--white);border-radius:50%;padding:0 6px;font-size:0.7rem;margin-left:4px;">{planCourses.length}</span>{/if}
     </button>
-  </div>
+  </nav>
+  <p class="sr-only" role="status">{announcement}</p>
 
   <!-- ════════════════════════════════════════════════ -->
   <!-- TAB: DISCOVER (Survey)                          -->
@@ -850,7 +885,7 @@
         <!-- Current question -->
         {@const q = surveyPath[surveyStep]}
         <div class="card">
-          <h3 style="margin-bottom:16px;">{q.question}</h3>
+          <h3 id="survey-question" tabindex="-1" style="margin-bottom:16px;">{q.question}</h3>
           {#each q.options as opt}
             <button class="survey-option" class:selected={surveyAnswers[q.key] === opt.value}
               on:click={() => answerSurvey(q.key, opt.value)}>
@@ -860,7 +895,7 @@
         </div>
 
         {#if surveyStep > 0}
-          <button class="btn btn-secondary" style="margin-top:12px;" on:click={() => surveyStep--}>
+          <button class="btn btn-secondary" style="margin-top:12px;" on:click={backSurvey}>
             Back
           </button>
         {/if}
@@ -868,26 +903,26 @@
       {:else}
         <!-- Results -->
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-          <h2>Your Matches</h2>
+          <h2 id="survey-results" tabindex="-1">Your Matches</h2>
           <button class="btn btn-secondary" on:click={resetSurvey}>Retake</button>
         </div>
 
         <p style="font-size:0.9rem;color:var(--grey-50);margin-bottom:16px;">
-          Based on your answers, these careers are the best fit. Tap any to explore courses and details.
+          Based on your answers, these careers are the best fit. Choose one to explore courses and details.
         </p>
 
         {#each surveyResults as result, i}
-          <div class="career-match" on:click={() => selectCareerFromBrowse(
+          <button type="button" class="career-match" on:click={() => selectCareerFromBrowse(
             occupations.find((o) => getBaseTitle(o['Title - Alt']) === result.title)?.['Title - Alt'] || result.title,
             result.track
           )}>
-            <div>
+            <span>
               <span style="font-family:var(--title-font);font-weight:700;color:var(--accent-dark);margin-right:8px;">#{i + 1}</span>
               <span style="font-size:0.9rem;font-weight:600;">{result.title}</span>
               <span class="badge {trackBadgeClass(result.track)}" style="margin-left:8px;">{result.track}</span>
-            </div>
+            </span>
             <span style="font-size:0.8rem;color:var(--grey-50);" title="How closely this career matches your survey answers">Match {result.score} of 9</span>
-          </div>
+          </button>
         {/each}
       {/if}
     </div>
@@ -923,7 +958,7 @@
         <!-- Career details -->
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;flex-wrap:wrap;">
-            <h2 style="margin:0;">{selectedBaseTitle}</h2>
+            <h2 id="career-detail" tabindex="-1" style="margin:0;">{selectedBaseTitle}</h2>
             <span class="badge {trackBadgeClass(filteredOccupation.Track)}">{filteredOccupation.Track}</span>
           </div>
           <p style="margin-top:8px;font-size:0.9rem;color:var(--grey-70);">{filteredOccupation.Alt_Description}</p>
@@ -936,10 +971,10 @@
               </summary>
               <div style="margin-top:8px;">
                 {#each careerVariants as variant}
-                  <div class="career-match" on:click={() => onVariantClick(variant)}
+                  <button type="button" class="career-match" aria-pressed={selectedTitleAlt === variant['Title - Alt']} on:click={() => onVariantClick(variant)}
                     style="background:{selectedTitleAlt === variant['Title - Alt'] ? 'var(--grey-05)' : 'transparent'};">
                     <span style="font-size:0.85rem;">{variant['Title - Alt'].split(' - ')[1] || variant['Title - Alt']}</span>
-                  </div>
+                  </button>
                 {/each}
               </div>
             </details>
@@ -974,9 +1009,10 @@
               {#each group.items as course}
               <div class="course-item">
                 <div class="course-score"
-                     style="background:{isUnrated(course.score) ? 'var(--grey-10)' : scoreColor(course.score)};color:{isUnrated(course.score) ? 'var(--grey-50)' : '#fff'};"
+                     style="background:{isUnrated(course.score) ? 'var(--grey-10)' : scoreColor(course.score)};color:{isUnrated(course.score) ? 'var(--grey-50)' : scoreText(course.score)};"
                      title={isUnrated(course.score) ? 'Not yet rated against this career' : 'Relevance to this career, 0 to 100'}>
-                  {isUnrated(course.score) ? '–' : Math.round(course.score)}
+                  <span class="sr-only">{isUnrated(course.score) ? 'Not yet rated' : 'Relevance, 0 to 100:'}</span>
+                  <span aria-hidden={isUnrated(course.score) ? 'true' : undefined}>{isUnrated(course.score) ? '–' : Math.round(course.score)}</span>
                 </div>
                 <div class="course-info">
                   <h4>
@@ -992,7 +1028,7 @@
                     {/if}
                   </div>
                 </div>
-                <button class="plan-remove" title="Add to My Plan"
+                <button class="plan-remove" title="Add to My Plan" aria-label="Add {course.courseKey.split(' - ')[0]} to My Plan"
                   on:click={() => addToPlan(course.courseKey, course.courseName, course.tier)}
                   style="color:var(--production);font-size:1.4rem;">+</button>
               </div>
@@ -1049,22 +1085,25 @@
         </div>
       {:else if filteredSkills.length === 0}
         <div class="empty-state">
-          <p>No matching skills found. Try a different term.</p>
+          <p role="status">No matching skills found. Try a different term.</p>
         </div>
       {:else}
         {#each filteredSkills as skill}
-          <div class="card card-clickable" on:click={() => expandedSkill = expandedSkill === skill.id ? null : skill.id}>
-            <h3 style="margin:0;">{skill.name}</h3>
+          <div class="card">
+            <h3 style="margin:0;">
+              <button type="button" class="card-toggle" aria-expanded={expandedSkill === skill.id}
+                on:click={() => expandedSkill = expandedSkill === skill.id ? null : skill.id}>{skill.name}</button>
+            </h3>
             <p style="font-size:0.8rem;color:var(--grey-50);margin:4px 0 0 0;">{skill.examples}</p>
 
             {#if expandedSkill === skill.id}
               <div style="margin-top:12px;border-top:1px solid var(--grey-10);padding-top:12px;">
                 <h4 style="margin-bottom:8px;">Careers that use this skill:</h4>
                 {#each getCareersForSkill(skill.id) as career}
-                  <div class="career-match" on:click|stopPropagation={() => selectCareerFromBrowse(career.title, career.track)}>
+                  <button type="button" class="career-match" on:click={() => selectCareerFromBrowse(career.title, career.track)}>
                     <span style="font-size:0.9rem;">{career.title}</span>
                     <span class="badge {trackBadgeClass(career.track)}">{career.track}</span>
-                  </div>
+                  </button>
                 {/each}
               </div>
             {/if}
@@ -1081,7 +1120,7 @@
       <div class="field-group">
         <label for="salary-range">Minimum Annual Salary (Illinois)</label>
         <input id="salary-range" type="range" bind:value={salaryMin}
-          min="25000" max="100000" step="5000"
+          min="25000" max="100000" step="5000" aria-valuetext="{formatWage(salaryMin)} or more"
           style="width:100%;accent-color:var(--accent-dark);" />
         <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:var(--grey-50);">
           <span>$25,000</span>
@@ -1095,23 +1134,23 @@
           <p>No careers found at this salary level. Try lowering the minimum.</p>
         </div>
       {:else}
-        <p style="font-size:0.8rem;color:var(--grey-50);margin-bottom:12px;">
+        <p role="status" style="font-size:0.8rem;color:var(--grey-50);margin-bottom:12px;">
           {salaryFilteredCareers.length} career{salaryFilteredCareers.length === 1 ? '' : 's'} with Illinois median salary at or above {formatWage(salaryMin)}
         </p>
         {#each salaryFilteredCareers as career}
-          <div class="career-match" on:click={() => {
+          <button type="button" class="career-match" on:click={() => {
             // Find first variant of this base title
             const firstVariant = occupations.find((o) => getBaseTitle(o['Title - Alt']) === career.title);
             if (firstVariant) selectCareerFromBrowse(firstVariant['Title - Alt'], career.track);
           }}>
-            <div>
+            <span>
               <span style="font-size:0.9rem;font-weight:600;">{career.title}</span>
               <span class="badge {trackBadgeClass(career.track)}" style="margin-left:8px;">{career.track}</span>
-            </div>
+            </span>
             <span style="font-family:var(--title-font);font-weight:700;color:var(--accent-dark);">
               {formatWage(career.wage)}
             </span>
-          </div>
+          </button>
         {/each}
       {/if}
     </div>
@@ -1124,10 +1163,10 @@
       <!-- Degree requirements: always shown, never dependent on career choice -->
       <div class="card" style="margin-bottom:12px;">
         <h2>Degree Requirements</h2>
-        <label style="display:block;font-size:0.85rem;font-weight:600;margin-bottom:4px;">
-          Which academic year did you join the programme?
+        <label for="catalog" style="display:block;font-size:0.85rem;font-weight:600;margin-bottom:4px;">
+          Which academic year did you join the program?
         </label>
-        <select bind:value={selectedCatalog} style="width:100%;max-width:340px;padding:6px;margin-bottom:10px;">
+        <select id="catalog" bind:value={selectedCatalog} style="width:100%;max-width:340px;padding:6px;margin-bottom:10px;">
           <option value="">Choose your year...</option>
           {#each CATALOG_KEYS as k}<option value={k}>{k}</option>{/each}
         </select>
@@ -1182,7 +1221,7 @@
             <div class="plan-item">
               <div>
                 <span style="color:{planIds.has(r.id) ? 'var(--accent)' : 'var(--grey-50)'};font-weight:700;">
-                  {planIds.has(r.id) ? '✓' : '○'}
+                  <span aria-hidden="true">{planIds.has(r.id) ? '✓' : '○'}</span><span class="sr-only">{planIds.has(r.id) ? 'In your plan:' : 'Not yet in your plan:'}</span>
                 </span>
                 <strong style="font-size:0.9rem;margin-left:6px;">{r.label}</strong>
                 <span style="font-size:0.85rem;color:var(--grey-70);margin-left:4px;">{r.name}</span>
@@ -1203,7 +1242,7 @@
           <div class="plan-item">
             <div>
               <span style="color:{methodsMet ? 'var(--accent)' : 'var(--grey-50)'};font-weight:700;">
-                {methodsMet ? '✓' : '○'}
+                <span aria-hidden="true">{methodsMet ? '✓' : '○'}</span><span class="sr-only">{methodsMet ? 'In your plan:' : 'Not yet in your plan:'}</span>
               </span>
               <span style="font-size:0.87rem;margin-left:6px;">
                 <strong>{requirements.methodsSlot.required}</strong>
@@ -1220,7 +1259,7 @@
             <div class="plan-item">
               <div>
                 <span style="color:{planIds.has(r.id) ? 'var(--accent)' : 'var(--grey-50)'};font-weight:700;">
-                  {planIds.has(r.id) ? '✓' : '○'}
+                  <span aria-hidden="true">{planIds.has(r.id) ? '✓' : '○'}</span><span class="sr-only">{planIds.has(r.id) ? 'In your plan:' : 'Not yet in your plan:'}</span>
                 </span>
                 <strong style="font-size:0.9rem;margin-left:6px;">{r.label}</strong>
                 <span style="font-size:0.85rem;color:var(--grey-70);margin-left:4px;">{r.name}</span>
@@ -1248,11 +1287,11 @@
 
       {#if planCourses.length === 0}
         <div class="empty-state">
-          <p>You have not added any courses yet. Browse careers and use + to add recommended electives.</p>
+          <p id="plan-empty" tabindex="-1">You have not added any courses yet. Browse careers and use + to add recommended electives.</p>
         </div>
       {:else}
         <div class="card">
-          <h2>My Course Plan</h2>
+          <h2 id="my-plan" tabindex="-1">My Course Plan</h2>
           <p style="font-size:0.8rem;color:var(--grey-50);">
             {planCourses.length} course{planCourses.length === 1 ? '' : 's'} selected &middot;
             {planCourses.length * 3} credit hours
@@ -1265,13 +1304,15 @@
                 <span style="font-size:0.85rem;color:var(--grey-70);margin-left:4px;">{course.courseName}</span>
                 <span class="tier-badge {tierBadgeClass(course.tier)}" style="margin-left:6px;">{tierLabel(course.tier)}</span>
               </div>
-              <button class="plan-remove" on:click={() => removeFromPlan(course.courseKey)} title="Remove">&times;</button>
+              {#if !course.required}
+                <button class="plan-remove" on:click={() => removeFromPlan(course.courseKey)} title="Remove" aria-label="Remove {course.courseKey.split(' - ')[0]}">&times;</button>
+              {/if}
             </div>
           {/each}
 
           <div class="plan-actions">
             <button class="btn btn-primary" on:click={printPlan}>Print Plan</button>
-            <button class="btn btn-secondary" on:click={() => planCourses = planCourses.filter(c => c.required)}>Clear All</button>
+            <button class="btn btn-secondary" on:click={clearPlan}>Clear All</button>
           </div>
         </div>
 
