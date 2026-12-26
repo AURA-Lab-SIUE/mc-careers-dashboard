@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { PageData } from './$types';
   import WageDistributionChart from '$lib/components/WageDistributionChart.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { CATALOGS, CATALOG_KEYS, type TrackRequirements } from '$lib/requirements';
+  import { addChosen, buildPlan, countsLabel, courseFrom, placeCourses, planLabel, removeChosen, roleLabel, type PlanCourse } from '$lib/plan';
 
   export let data: PageData;
   const {
@@ -34,18 +36,21 @@
   const WAGE_VINTAGE = 'May 2025';
 
   // ── Course-suggestion grouping (curriculum path) ─────────
-  const TIER_GROUPS = [
-    { label: 'Foundational Core',       tiers: ['intro_core'] },
-    { label: 'Track Requirements',      tiers: ['track_required'] },
-    { label: 'Advanced Core',           tiers: ['advanced_core'] },
-    { label: 'Recommended Electives',   tiers: ['intermediate_core', 'track_elective', 'elective'] }
-  ];
-  function groupCourses(list: any[]) {
-    return TIER_GROUPS
-      .map(g => ({ label: g.label, items: list.filter((c: any) => g.tiers.includes(c.tier)) }))
+  // The groups follow the student's track and year. Only the split of the core into
+  // foundational and advanced comes from the course file.
+  const COURSE_GROUPS = ['Foundational Core', 'Track Requirements', 'Advanced Core', 'Recommended Electives'];
+  function groupOf(course: any, req: TrackRequirements): string {
+    if (roleLabel(course.courseId, req) !== 'Required') return 'Recommended Electives';
+    if (req.trackRequired.some((c) => c.id === course.courseId)) return 'Track Requirements';
+    return course.tier === 'advanced_core' ? 'Advanced Core' : 'Foundational Core';
+  }
+  function groupCourses(list: any[], req: TrackRequirements | null) {
+    if (!req) return [];
+    return COURSE_GROUPS
+      .map(label => ({ label, items: list.filter((c: any) => groupOf(c, req) === label) }))
       .filter(g => g.items.length);
   }
-  $: groupedCourses = groupCourses(recommendedCourses);
+  $: groupedCourses = groupCourses(recommendedCourses, labelCatalog[selectedTrack] ?? null);
 
   // Discovery survey — branching tree
   let surveyPath: { key: string; question: string; options: { label: string; value: string }[] }[] = [];
@@ -202,6 +207,20 @@
   $: currentQuestion = surveyPath[surveyStep];
   $: surveyTotalSteps = surveyPath.length;
 
+  // When a press replaces the part of the page the button was in, focus moves to
+  // the new heading. Otherwise it falls back to the top of the page, and a screen
+  // reader says nothing about what changed.
+  let announcement = '';
+  async function focusOn(id: string) {
+    await tick();
+    document.getElementById(id)?.focus();
+  }
+
+  function backSurvey() {
+    surveyStep--;
+    focusOn('survey-question');
+  }
+
   function answerSurvey(key: string, value: string) {
     surveyAnswers = { ...surveyAnswers, [key]: value };
     // If this was Q1, rebuild the path (branching happens here)
@@ -211,12 +230,14 @@
     if (surveyStep < surveyPath.length - 1) {
       surveyStep++;
     }
+    tick().then(() => focusOn(surveyComplete ? 'survey-results' : 'survey-question'));
   }
 
   function resetSurvey() {
     surveyStep = 0;
     surveyAnswers = {};
     surveyPath = buildSurveyPath();
+    focusOn('survey-question');
   }
 
   $: surveyComplete = surveyStep === surveyPath.length - 1 && Object.keys(surveyAnswers).length >= surveyPath.length;
@@ -330,142 +351,9 @@
   // Salary explorer
   let salaryMin = 40000;
 
-  // My Plan
-  let planCourses: any[] = [];
+  // My Plan: the courses the student chose. The required ones are added from the requirements.
+  let chosenCourses: PlanCourse[] = [];
 
-  // ── Degree requirements ────────────────────────────
-  // Source of truth: MC Checksheets_Updated_2025.docx (department SharePoint,
-  // Curriculum/Working Documents on Curriculum). These are REQUIREMENTS, not
-  // recommendations: they do not depend on the career a student picks, and the
-  // tool must never let a plan look complete while one of them is unmet.
-  const CORE_ALL = [
-    { id: 'MC201', label: 'MC 201', name: 'Mass Media in Society' },
-    { id: 'MC202', label: 'MC 202', name: 'Writing for the Media' },
-    { id: 'MC204', label: 'MC 204', name: 'Introduction to Audio and Video Production' },
-    { id: 'MC327', label: 'MC 327', name: 'Essentials of Web Design' },
-    { id: 'MC401', label: 'MC 401', name: 'Media Law and Policy' },
-    { id: 'MC403', label: 'MC 403', name: 'Cultural Studies in Media' },
-    { id: 'MC481', label: 'MC 481', name: 'Internship / Senior Portfolio' }
-  ];
-  const CATALOG_2025: Record<string, any> = {
-    'Advertising & Strategic Media': {
-      core: [...CORE_ALL, { id: 'MC455', label: 'MC 455', name: 'Media Ethics' }],
-      methodsSlot: {
-        required: 'MC 451 Research Methods in Mass Media',
-        exception: 'The only substitution is ACS 329, and only if you are an ACS minor. There is no statistics substitute on this track.'
-      },
-      trackRequired: [
-        { id: 'MC325', label: 'MC 325', name: 'Fundamentals of Advertising' },
-        { id: 'MC389', label: 'MC 389', name: 'Media Planning' },
-        { id: 'MC422', label: 'MC 422', name: 'Strategic Media Writing' }
-      ],
-      electiveCount: 2,
-      electiveOptions: ['MC323','MC326','MC334','MC342','MC402','MC421','MC431','MC440','MC441','MC449','MC453','MC471','MC478'],
-      electiveNote: null,
-      electiveRule: 'Choose two track electives from MC 323, 326, 334, 342, 402, 421, 431, 440, 441, 449, 453, 471, 478.'
-    },
-    'Media Production': {
-      core: [...CORE_ALL, { id: 'MC455', label: 'MC 455', name: 'Media Ethics' }],
-      methodsSlot: {
-        required: 'MC 451 Research Methods in Mass Media',
-        exception: 'Substitutions exist but are exceptions, not equivalents: ACS 329 if you are an ACS minor, or STAT 244 or STAT 380. Ask your advisor before planning around one.'
-      },
-      trackRequired: [
-        { id: 'MC330', label: 'MC 330', name: 'Advanced Broadcast Writing' }
-      ],
-      electiveCount: 4,
-      electiveOptions: ['MC301','MC331','MC332','MC333','MC334','MC342','MC402','MC431','MC433','MC440','MC441','MC443','MC454','MC456'],
-      electiveNote: 'At least one of the four must be 300-level.',
-      electiveRule: 'Choose four Media Production electives from MC 301, 331, 332, 333, 334, 342, 402, 431, 433, 440, 441, 443, 454, 456. At least one must be 300-level.'
-    },
-    'Journalism': {
-      core: [...CORE_ALL, { id: 'PHIL481', label: 'PHIL 481', name: 'Media Ethics (Journalism takes PHIL 481, not MC 455)' }],
-      methodsSlot: {
-        required: 'MC 451 Research Methods in Mass Media',
-        exception: 'Substitutions exist but are exceptions, not equivalents: ACS 329 if you are an ACS minor, or STAT 244 or STAT 380. Ask your advisor before planning around one.'
-      },
-      trackRequired: [
-        { id: 'MC322', label: 'MC 322', name: 'Copy Editing for the Media' },
-        { id: 'MC324', label: 'MC 324', name: 'Advanced News Reporting' }
-      ],
-      electiveCount: 3,
-      electiveOptions: ['MC321','MC323','MC330','MC332','MC341','MC342','MC424','MC447','MC453','MC471','MC472'],
-      electiveNote: null,
-      electiveRule: 'Choose three Journalism electives from MC 321, 323, 330, 332, 341, 342, 424, 447, 453, 471, 472.'
-    }
-  };
-
-  // 2026-27 onward. Source: the published undergraduate catalog,
-  // siue.edu/academics/undergraduate/degrees-and-programs/mass-communications/
-  // degree-requirements.shtml, read 2026-09-14. Captured alongside the audit as
-  // data/catalog-2026-27.json.
-  const INTRO_2026 = [
-    { id: 'MC201', label: 'MC 201', name: 'Mass Media in Society' },
-    { id: 'MC202', label: 'MC 202', name: 'Writing for the Media' },
-    { id: 'MC204', label: 'MC 204', name: 'Introduction to Audio and Video Production' }
-  ];
-  const ADVANCED_2026 = [
-    { id: 'MC401', label: 'MC 401', name: 'Media Law and Policy' },
-    { id: 'MC403', label: 'MC 403', name: 'Cultural Studies in Media' },
-    { id: 'MC451', label: 'MC 451', name: 'Research Methods in Mass Media' },
-    { id: 'MC455', label: 'MC 455', name: 'Media Ethics' },
-    { id: 'MC481', label: 'MC 481', name: 'Internship / Senior Portfolio' }
-  ];
-  const INTERMEDIATE_2026 = {
-    choose: 2,
-    options: ['MC301', 'MC327', 'MC331', 'MC332', 'MC333', 'MC334', 'MC342'],
-    note: 'Chosen in consultation with a Mass Communications Department Advisor. ' +
-          'A course used here cannot also count as a specialisation elective.'
-  };
-  const CATALOG_2026: Record<string, any> = {
-    'Advertising & Strategic Media': {
-      core: [...INTRO_2026, ...ADVANCED_2026],
-      intermediate: INTERMEDIATE_2026,
-      trackRequired: [
-        { id: 'MC325', label: 'MC 325', name: 'Fundamentals of Advertising' },
-        { id: 'MC389', label: 'MC 389', name: 'Media Planning' },
-        { id: 'MC422', label: 'MC 422', name: 'Strategic Media Writing' }
-      ],
-      electiveCount: 2,
-      electiveOptions: ['MC321','MC326','MC328','MC334','MC342','MC402','MC421',
-                        'MC440','MC441','MC449','MC472','MC478'],
-      electiveNote: null,
-      electiveRule: 'Choose two electives from MC 321, 326, 328, 334, 342, 402, 421, 440, 441, 449, 472 or 478, in consultation with an advisor.'
-    },
-    'Journalism': {
-      core: [...INTRO_2026, ...ADVANCED_2026],
-      intermediate: INTERMEDIATE_2026,
-      trackRequired: [
-        { id: 'MC322', label: 'MC 322', name: 'Copy Editing for the Media' },
-        { id: 'MC324', label: 'MC 324', name: 'Advanced News Reporting' }
-      ],
-      electiveCount: 3,
-      electiveOptions: ['MC321','MC328','MC330','MC332','MC341','MC342','MC424',
-                        'MC447','MC453','MC454','MC472'],
-      electiveNote: null,
-      electiveRule: 'Choose three electives from MC 321, 328, 330, 332, 341, 342, 424, 447, 453, 454 or 472, in consultation with an advisor.'
-    },
-    'Media Production': {
-      core: [...INTRO_2026, ...ADVANCED_2026],
-      intermediate: INTERMEDIATE_2026,
-      trackRequired: [
-        { id: 'MC330', label: 'MC 330', name: 'Advanced Broadcast Writing' }
-      ],
-      electiveCount: 4,
-      electiveOptions: ['MC301','MC328','MC331','MC332','MC333','MC334','MC342',
-                        'MC402','MC431','MC433','MC435','MC443','MC453','MC454','MC456'],
-      electiveNote: null,
-      electiveRule: 'Choose four electives from MC 301, 328, 331, 332, 333, 334, 342, 402, 431, 433, 435, 443, 453, 454 or 456, in consultation with an advisor.'
-    }
-  };
-
-  // The student picks the year they joined. Requirements differ by catalog and
-  // the department reconciles by advising, so guessing is not an option.
-  const CATALOGS: Record<string, any> = {
-    '2026-27 or later': CATALOG_2026,
-    'Fall 2025 to Spring 2026': CATALOG_2025
-  };
-  const CATALOG_KEYS = ['2026-27 or later', 'Fall 2025 to Spring 2026', 'Before Fall 2025'];
   let selectedCatalog = '';
   // A rating that never moves across occupations is not a rating. These two
   // values are the floor the unrated courses sit at; show no score for them.
@@ -478,42 +366,19 @@
   // Before this, a student had to find and add nine compulsory courses by hand
   // and the tool nagged them for the ones they missed, which is work the
   // checksheets have already done.
-  let seededTrack = '';
-  function seedRequired(track: string) {
-    const set = CATALOGS[selectedCatalog];
-    const req = set && set[track];
-    const key = selectedCatalog + '|' + track;
-    if (!req || seededTrack === key) return;
-    seededTrack = key;
-    const fixed = [...req.core, ...req.trackRequired].map((r: any) => ({
-      courseKey: r.id, courseName: r.label + ' ' + r.name, tier: 'required', required: true
-    }));
-    const chosen = planCourses.filter(c => !c.required);
-    planCourses = [...fixed, ...chosen];
-  }
-  $: if (selectedTrack && selectedCatalog) seedRequired(selectedTrack);
-
-  $: electiveIds = new Set(requirements?.electiveOptions || []);
-  $: chosenElectives = planCourses.filter(
-    c => !c.required && electiveIds.has((c.courseKey || '').replace(/\s/g, '')));
-  $: electivesNeeded = requirements?.electiveCount ?? 0;
-  $: electivesLeft = Math.max(0, electivesNeeded - chosenElectives.length);
-  $: intermediateIds = new Set(requirements?.intermediate?.options || []);
-  $: chosenIntermediate = planCourses.filter(
-    c => !c.required && intermediateIds.has((c.courseKey || '').replace(/\s/g, '')));
-  $: intermediateNeeded = requirements?.intermediate?.choose ?? 0;
-  $: intermediateLeft = Math.max(0, intermediateNeeded - chosenIntermediate.length);
-  $: has300 = chosenElectives.some(
-    c => /MC\s*3\d\d/.test(c.courseKey || ''));
-
-  $: catalogSet = CATALOGS[selectedCatalog] || null;
-  $: requirements = (catalogSet && catalogSet[selectedTrack]) || null;
+  $: requirements = CATALOGS[selectedCatalog]?.[selectedTrack] ?? null;
+  // Browse Careers comes before the year is chosen, so its labels start with the current catalog.
+  $: labelYear = CATALOGS[selectedCatalog] ? selectedCatalog : CATALOG_KEYS[0];
+  $: labelCatalog = CATALOGS[labelYear];
   $: catalogTooOld = selectedCatalog === 'Before Fall 2025';
-  $: planIds = new Set(planCourses.map(c => (c.courseId || c.courseKey || '').replace(/\s/g, '')));
-  $: methodsMet = planCourses.some(c => (c.courseId || c.courseKey || '').includes('MC451'));
-  $: missingCore = requirements
-    ? [...requirements.core, ...requirements.trackRequired].filter((r: any) => !planIds.has(r.id))
-    : [];
+  $: planCourses = buildPlan(requirements, chosenCourses);
+  $: placed = placeCourses(requirements, planCourses);
+  $: electivesNeeded = requirements?.electiveCount ?? 0;
+  $: electivesLeft = Math.max(0, electivesNeeded - placed.electives.size);
+  $: intermediateLeft = Math.max(0, (requirements?.intermediate?.choose ?? 0) - placed.intermediate.size);
+  $: has300 = [...placed.electives].some(id => /^MC3\d\d/.test(id));
+  $: planIds = new Set(planCourses.map(c => c.id));
+  $: methodsMet = planIds.has('MC451');
 
   // planCareer reserved for future use
 
@@ -637,7 +502,6 @@
             ...c,
             courseId,
             tier: currData?.Tier || 'elective',
-            countsFor: currData?.Counts_For || '',
             courseName: currData?.Course_Name || c.courseKey.split(' - ').slice(1).join(' - ') || c.courseKey
           };
         });
@@ -698,18 +562,27 @@
   })();
 
   // ── My Plan ────────────────────────────────────────
-  function addToPlan(courseKey: string, courseName: string, tier: string) {
-    if (!planCourses.find(c => c.courseKey === courseKey)) {
-      planCourses = [...planCourses, { courseKey, courseName, tier }];
+  function addToPlan(course: PlanCourse) {
+    if (planIds.has(course.id)) {
+      announcement = `${course.label} is already in My Plan.`;
+      return;
     }
+    chosenCourses = addChosen(chosenCourses, course);
+    announcement = `${course.label} added to My Plan.`;
   }
 
-  function removeFromPlan(courseKey: string) {
-    // A requirement is not a choice, so it has no remove control and this
-    // refuses one anyway, in case a stale button survives a refactor.
-    const target = planCourses.find(c => c.courseKey === courseKey);
-    if (target && target.required) return;
-    planCourses = planCourses.filter(c => c.courseKey !== courseKey);
+  // Only a chosen course can be removed. A requirement is not a choice, so it has no
+  // remove control, and it is not in this list.
+  function removeFromPlan(course: PlanCourse) {
+    chosenCourses = removeChosen(chosenCourses, course.id);
+    announcement = `${course.label} removed from My Plan.`;
+    focusOn(buildPlan(requirements, chosenCourses).length ? 'my-plan' : 'plan-empty');
+  }
+
+  function clearPlan() {
+    chosenCourses = [];
+    announcement = 'Your chosen courses were cleared.';
+    focusOn(requirements ? 'my-plan' : 'plan-empty');
   }
 
   function printPlan() {
@@ -727,6 +600,7 @@
       if (variant) onVariantClick(variant);
     }
     activeTab = 'career';
+    focusOn('career-detail');
   }
 
   // ── Helpers ────────────────────────────────────────
@@ -736,52 +610,16 @@
     return 'var(--grey-50)';
   }
 
+  // Text on the score circle: dark on orange, and the page color on the other two,
+  // which are dark fills in the light theme and light fills in the dark theme.
+  function scoreText(score: number): string {
+    return score >= 40 && score < 70 ? '#1a1a1a' : 'var(--white)';
+  }
+
   function trackBadgeClass(track: string): string {
     if (track.toLowerCase().includes('journalism')) return 'badge-journalism';
     if (track.toLowerCase().includes('production')) return 'badge-production';
     return 'badge-strategic';
-  }
-
-  function tierLabel(tier: string): string {
-    switch(tier) {
-      case 'intro_core': return 'Intro Core';
-      case 'intermediate_core': return 'Intermediate';
-      case 'advanced_core': return 'Advanced Core';
-      case 'track_required': return 'Track Required';
-      case 'track_elective': return 'Track Elective';
-      default: return 'Elective';
-    }
-  }
-
-  // Counts_For is the multi-valued replacement for the old per-track duplicate
-  // rows: "all" for the eight courses every track requires, otherwise a
-  // pipe-separated list of the tracks a course counts toward, whether as a
-  // requirement or as an elective. "elective" means it counts on no track in
-  // particular, which needs no badge.
-  const TRACK_NAMES: Record<string, string> = {
-    journalism: 'Journalism',
-    production: 'Media Production',
-    strategic: 'Advertising & Strategic Media'
-  };
-  function countsLabel(counts: string): string {
-    if (!counts || counts === 'elective') return '';
-    if (counts === 'all') return 'Required on every track';
-    const names = counts.split('|').map((c) => TRACK_NAMES[c] || c);
-    // All three named, but not core everywhere: an elective that every track
-    // will take. Spelling out three track names here reads like the "required"
-    // badge above it, which is the one thing this badge must not be confused for.
-    if (names.length === 3) return 'Counts toward every track';
-    const list = names.length > 1
-      ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]
-      : names[0];
-    return 'Counts toward ' + list;
-  }
-
-  function tierBadgeClass(tier: string): string {
-    if (tier.includes('intro')) return 'tier-intro';
-    if (tier.includes('intermediate')) return 'tier-intermediate';
-    if (tier.includes('advanced')) return 'tier-advanced';
-    return 'tier-track';
   }
 
   function formatWage(n: number): string {
@@ -807,23 +645,24 @@
   </p>
 
   <!-- TABS -->
-  <div class="tabs" role="tablist">
-    <button class="tab" class:active={activeTab === 'discover'} on:click={() => activeTab = 'discover'} role="tab">
+  <nav class="tabs" aria-label="Career Pathfinder sections">
+    <button class="tab" class:active={activeTab === 'discover'} on:click={() => activeTab = 'discover'} aria-current={activeTab === 'discover' ? 'true' : undefined}>
       Discover
     </button>
-    <button class="tab" class:active={activeTab === 'career'} on:click={() => activeTab = 'career'} role="tab">
+    <button class="tab" class:active={activeTab === 'career'} on:click={() => activeTab = 'career'} aria-current={activeTab === 'career' ? 'true' : undefined}>
       Explore
     </button>
-    <button class="tab" class:active={activeTab === 'skill'} on:click={() => activeTab = 'skill'} role="tab">
+    <button class="tab" class:active={activeTab === 'skill'} on:click={() => activeTab = 'skill'} aria-current={activeTab === 'skill' ? 'true' : undefined}>
       By Skill
     </button>
-    <button class="tab" class:active={activeTab === 'salary'} on:click={() => activeTab = 'salary'} role="tab">
+    <button class="tab" class:active={activeTab === 'salary'} on:click={() => activeTab = 'salary'} aria-current={activeTab === 'salary' ? 'true' : undefined}>
       By Salary
     </button>
-    <button class="tab" class:active={activeTab === 'plan'} on:click={() => activeTab = 'plan'} role="tab">
-      Plan {#if planCourses.length}<span style="background:var(--accent);color:#fff;border-radius:50%;padding:0 6px;font-size:0.7rem;margin-left:4px;">{planCourses.length}</span>{/if}
+    <button class="tab" class:active={activeTab === 'plan'} on:click={() => activeTab = 'plan'} aria-current={activeTab === 'plan' ? 'true' : undefined}>
+      Plan {#if planCourses.length}<span class="sr-only">, courses in it: </span><span style="background:var(--accent-dark);color:var(--white);border-radius:50%;padding:0 6px;font-size:0.7rem;margin-left:4px;">{planCourses.length}</span>{/if}
     </button>
-  </div>
+  </nav>
+  <p class="sr-only" role="status">{announcement}</p>
 
   <!-- ════════════════════════════════════════════════ -->
   <!-- TAB: DISCOVER (Survey)                          -->
@@ -850,7 +689,7 @@
         <!-- Current question -->
         {@const q = surveyPath[surveyStep]}
         <div class="card">
-          <h3 style="margin-bottom:16px;">{q.question}</h3>
+          <h3 id="survey-question" tabindex="-1" style="margin-bottom:16px;">{q.question}</h3>
           {#each q.options as opt}
             <button class="survey-option" class:selected={surveyAnswers[q.key] === opt.value}
               on:click={() => answerSurvey(q.key, opt.value)}>
@@ -860,7 +699,7 @@
         </div>
 
         {#if surveyStep > 0}
-          <button class="btn btn-secondary" style="margin-top:12px;" on:click={() => surveyStep--}>
+          <button class="btn btn-secondary" style="margin-top:12px;" on:click={backSurvey}>
             Back
           </button>
         {/if}
@@ -868,26 +707,26 @@
       {:else}
         <!-- Results -->
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-          <h2>Your Matches</h2>
+          <h2 id="survey-results" tabindex="-1">Your Matches</h2>
           <button class="btn btn-secondary" on:click={resetSurvey}>Retake</button>
         </div>
 
         <p style="font-size:0.9rem;color:var(--grey-50);margin-bottom:16px;">
-          Based on your answers, these careers are the best fit. Tap any to explore courses and details.
+          Based on your answers, these careers are the best fit. Choose one to explore courses and details.
         </p>
 
         {#each surveyResults as result, i}
-          <div class="career-match" on:click={() => selectCareerFromBrowse(
+          <button type="button" class="career-match" on:click={() => selectCareerFromBrowse(
             occupations.find((o) => getBaseTitle(o['Title - Alt']) === result.title)?.['Title - Alt'] || result.title,
             result.track
           )}>
-            <div>
+            <span>
               <span style="font-family:var(--title-font);font-weight:700;color:var(--accent-dark);margin-right:8px;">#{i + 1}</span>
               <span style="font-size:0.9rem;font-weight:600;">{result.title}</span>
               <span class="badge {trackBadgeClass(result.track)}" style="margin-left:8px;">{result.track}</span>
-            </div>
+            </span>
             <span style="font-size:0.8rem;color:var(--grey-50);" title="How closely this career matches your survey answers">Match {result.score} of 9</span>
-          </div>
+          </button>
         {/each}
       {/if}
     </div>
@@ -923,7 +762,7 @@
         <!-- Career details -->
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;flex-wrap:wrap;">
-            <h2 style="margin:0;">{selectedBaseTitle}</h2>
+            <h2 id="career-detail" tabindex="-1" style="margin:0;">{selectedBaseTitle}</h2>
             <span class="badge {trackBadgeClass(filteredOccupation.Track)}">{filteredOccupation.Track}</span>
           </div>
           <p style="margin-top:8px;font-size:0.9rem;color:var(--grey-70);">{filteredOccupation.Alt_Description}</p>
@@ -936,10 +775,10 @@
               </summary>
               <div style="margin-top:8px;">
                 {#each careerVariants as variant}
-                  <div class="career-match" on:click={() => onVariantClick(variant)}
+                  <button type="button" class="career-match" aria-pressed={selectedTitleAlt === variant['Title - Alt']} on:click={() => onVariantClick(variant)}
                     style="background:{selectedTitleAlt === variant['Title - Alt'] ? 'var(--grey-05)' : 'transparent'};">
                     <span style="font-size:0.85rem;">{variant['Title - Alt'].split(' - ')[1] || variant['Title - Alt']}</span>
-                  </div>
+                  </button>
                 {/each}
               </div>
             </details>
@@ -968,15 +807,23 @@
             <p style="font-size:0.8rem;color:var(--grey-50);margin-bottom:12px;">
               Electives suggested for this career, grouped by where they sit in the degree. These are
               suggestions on top of your requirements, never instead of them. Use + to add one to your plan.
+              Labels follow the requirements for students who joined in {labelYear}. “Extra” means a
+              course is on none of the lists for this track.
+              {#if !selectedCatalog}
+                If you joined in another year, choose it on the Plan tab.
+              {:else if catalogTooOld}
+                Yours may differ, so check with your advisor.
+              {/if}
             </p>
             {#each groupedCourses as group}
               <div class="course-group-label" style="font-family:var(--title-font);font-size:0.72rem;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:var(--grey-50);margin:14px 0 6px;">{group.label}</div>
               {#each group.items as course}
               <div class="course-item">
                 <div class="course-score"
-                     style="background:{isUnrated(course.score) ? 'var(--grey-10)' : scoreColor(course.score)};color:{isUnrated(course.score) ? 'var(--grey-50)' : '#fff'};"
+                     style="background:{isUnrated(course.score) ? 'var(--grey-10)' : scoreColor(course.score)};color:{isUnrated(course.score) ? 'var(--grey-50)' : scoreText(course.score)};"
                      title={isUnrated(course.score) ? 'Not yet rated against this career' : 'Relevance to this career, 0 to 100'}>
-                  {isUnrated(course.score) ? '–' : Math.round(course.score)}
+                  <span class="sr-only">{isUnrated(course.score) ? 'Not yet rated' : 'Relevance, 0 to 100:'}</span>
+                  <span aria-hidden={isUnrated(course.score) ? 'true' : undefined}>{isUnrated(course.score) ? '–' : Math.round(course.score)}</span>
                 </div>
                 <div class="course-info">
                   <h4>
@@ -986,14 +833,14 @@
                     </span>
                   </h4>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                    <span class="tier-badge {tierBadgeClass(course.tier)}">{tierLabel(course.tier)}</span>
-                    {#if countsLabel(course.countsFor)}
-                      <span class="tier-badge tier-advanced">{countsLabel(course.countsFor)}</span>
+                    <span class="tier-badge tier-track">{roleLabel(course.courseId, labelCatalog[selectedTrack])}</span>
+                    {#if countsLabel(course.courseId, labelCatalog)}
+                      <span class="tier-badge tier-advanced">{countsLabel(course.courseId, labelCatalog)}</span>
                     {/if}
                   </div>
                 </div>
-                <button class="plan-remove" title="Add to My Plan"
-                  on:click={() => addToPlan(course.courseKey, course.courseName, course.tier)}
+                <button class="plan-remove" title="Add to My Plan" aria-label="Add {course.courseKey.split(' - ')[0]} to My Plan"
+                  on:click={() => addToPlan(courseFrom(course.courseKey, course.courseName))}
                   style="color:var(--production);font-size:1.4rem;">+</button>
               </div>
               {/each}
@@ -1049,22 +896,25 @@
         </div>
       {:else if filteredSkills.length === 0}
         <div class="empty-state">
-          <p>No matching skills found. Try a different term.</p>
+          <p role="status">No matching skills found. Try a different term.</p>
         </div>
       {:else}
         {#each filteredSkills as skill}
-          <div class="card card-clickable" on:click={() => expandedSkill = expandedSkill === skill.id ? null : skill.id}>
-            <h3 style="margin:0;">{skill.name}</h3>
+          <div class="card">
+            <h3 style="margin:0;">
+              <button type="button" class="card-toggle" aria-expanded={expandedSkill === skill.id}
+                on:click={() => expandedSkill = expandedSkill === skill.id ? null : skill.id}>{skill.name}</button>
+            </h3>
             <p style="font-size:0.8rem;color:var(--grey-50);margin:4px 0 0 0;">{skill.examples}</p>
 
             {#if expandedSkill === skill.id}
               <div style="margin-top:12px;border-top:1px solid var(--grey-10);padding-top:12px;">
                 <h4 style="margin-bottom:8px;">Careers that use this skill:</h4>
                 {#each getCareersForSkill(skill.id) as career}
-                  <div class="career-match" on:click|stopPropagation={() => selectCareerFromBrowse(career.title, career.track)}>
+                  <button type="button" class="career-match" on:click={() => selectCareerFromBrowse(career.title, career.track)}>
                     <span style="font-size:0.9rem;">{career.title}</span>
                     <span class="badge {trackBadgeClass(career.track)}">{career.track}</span>
-                  </div>
+                  </button>
                 {/each}
               </div>
             {/if}
@@ -1081,7 +931,7 @@
       <div class="field-group">
         <label for="salary-range">Minimum Annual Salary (Illinois)</label>
         <input id="salary-range" type="range" bind:value={salaryMin}
-          min="25000" max="100000" step="5000"
+          min="25000" max="100000" step="5000" aria-valuetext="{formatWage(salaryMin)} or more"
           style="width:100%;accent-color:var(--accent-dark);" />
         <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:var(--grey-50);">
           <span>$25,000</span>
@@ -1095,23 +945,23 @@
           <p>No careers found at this salary level. Try lowering the minimum.</p>
         </div>
       {:else}
-        <p style="font-size:0.8rem;color:var(--grey-50);margin-bottom:12px;">
+        <p role="status" style="font-size:0.8rem;color:var(--grey-50);margin-bottom:12px;">
           {salaryFilteredCareers.length} career{salaryFilteredCareers.length === 1 ? '' : 's'} with Illinois median salary at or above {formatWage(salaryMin)}
         </p>
         {#each salaryFilteredCareers as career}
-          <div class="career-match" on:click={() => {
+          <button type="button" class="career-match" on:click={() => {
             // Find first variant of this base title
             const firstVariant = occupations.find((o) => getBaseTitle(o['Title - Alt']) === career.title);
             if (firstVariant) selectCareerFromBrowse(firstVariant['Title - Alt'], career.track);
           }}>
-            <div>
+            <span>
               <span style="font-size:0.9rem;font-weight:600;">{career.title}</span>
               <span class="badge {trackBadgeClass(career.track)}" style="margin-left:8px;">{career.track}</span>
-            </div>
+            </span>
             <span style="font-family:var(--title-font);font-weight:700;color:var(--accent-dark);">
               {formatWage(career.wage)}
             </span>
-          </div>
+          </button>
         {/each}
       {/if}
     </div>
@@ -1124,10 +974,10 @@
       <!-- Degree requirements: always shown, never dependent on career choice -->
       <div class="card" style="margin-bottom:12px;">
         <h2>Degree Requirements</h2>
-        <label style="display:block;font-size:0.85rem;font-weight:600;margin-bottom:4px;">
-          Which academic year did you join the programme?
+        <label for="catalog" style="display:block;font-size:0.85rem;font-weight:600;margin-bottom:4px;">
+          Which academic year did you join the program?
         </label>
-        <select bind:value={selectedCatalog} style="width:100%;max-width:340px;padding:6px;margin-bottom:10px;">
+        <select id="catalog" bind:value={selectedCatalog} style="width:100%;max-width:340px;padding:6px;margin-bottom:10px;">
           <option value="">Choose your year...</option>
           {#each CATALOG_KEYS as k}<option value={k}>{k}</option>{/each}
         </select>
@@ -1167,10 +1017,10 @@
             <p style="font-size:0.82rem;margin:6px 0 0;color:var(--grey-70);">
               The required courses above are filled in for you. This track asks for
               {electivesNeeded} elective{electivesNeeded === 1 ? '' : 's'}, and you have chosen
-              {chosenElectives.length}.
+              {placed.electives.size}.
               {#if requirements.electiveNote}
                 {requirements.electiveNote}
-                {#if chosenElectives.length && !has300}
+                {#if placed.electives.size && !has300}
                   <strong>None of your choices is 300-level yet.</strong>
                 {/if}
               {/if}
@@ -1182,7 +1032,7 @@
             <div class="plan-item">
               <div>
                 <span style="color:{planIds.has(r.id) ? 'var(--accent)' : 'var(--grey-50)'};font-weight:700;">
-                  {planIds.has(r.id) ? '✓' : '○'}
+                  <span aria-hidden="true">{planIds.has(r.id) ? '✓' : '○'}</span><span class="sr-only">{planIds.has(r.id) ? 'In your plan:' : 'Not yet in your plan:'}</span>
                 </span>
                 <strong style="font-size:0.9rem;margin-left:6px;">{r.label}</strong>
                 <span style="font-size:0.85rem;color:var(--grey-70);margin-left:4px;">{r.name}</span>
@@ -1203,7 +1053,7 @@
           <div class="plan-item">
             <div>
               <span style="color:{methodsMet ? 'var(--accent)' : 'var(--grey-50)'};font-weight:700;">
-                {methodsMet ? '✓' : '○'}
+                <span aria-hidden="true">{methodsMet ? '✓' : '○'}</span><span class="sr-only">{methodsMet ? 'In your plan:' : 'Not yet in your plan:'}</span>
               </span>
               <span style="font-size:0.87rem;margin-left:6px;">
                 <strong>{requirements.methodsSlot.required}</strong>
@@ -1220,7 +1070,7 @@
             <div class="plan-item">
               <div>
                 <span style="color:{planIds.has(r.id) ? 'var(--accent)' : 'var(--grey-50)'};font-weight:700;">
-                  {planIds.has(r.id) ? '✓' : '○'}
+                  <span aria-hidden="true">{planIds.has(r.id) ? '✓' : '○'}</span><span class="sr-only">{planIds.has(r.id) ? 'In your plan:' : 'Not yet in your plan:'}</span>
                 </span>
                 <strong style="font-size:0.9rem;margin-left:6px;">{r.label}</strong>
                 <span style="font-size:0.85rem;color:var(--grey-70);margin-left:4px;">{r.name}</span>
@@ -1234,7 +1084,7 @@
             rather than a degree audit:
             <a href="https://degreeworks.siue.edu/Dashboard" rel="noopener" target="_blank">DegreeWorks</a>
             is the record, and your advisor settles anything the two disagree about. Credit hours are
-            deliberately not totalled here, because MC 451 counts toward two slots at once and the
+            deliberately not totaled here, because MC 451 counts toward two slots at once and the
             sheets do not say whether a statistics substitute does the same.
           </p>
 
@@ -1248,30 +1098,35 @@
 
       {#if planCourses.length === 0}
         <div class="empty-state">
-          <p>You have not added any courses yet. Browse careers and use + to add recommended electives.</p>
+          <p id="plan-empty" tabindex="-1">You have not added any courses yet. Browse careers and use + to add recommended electives.</p>
         </div>
       {:else}
         <div class="card">
-          <h2>My Course Plan</h2>
+          <h2 id="my-plan" tabindex="-1">My Course Plan</h2>
           <p style="font-size:0.8rem;color:var(--grey-50);">
             {planCourses.length} course{planCourses.length === 1 ? '' : 's'} selected &middot;
             {planCourses.length * 3} credit hours
           </p>
 
-          {#each planCourses as course}
+          {#each planCourses as course (course.id)}
+            {@const countsAs = planLabel(course, requirements, placed)}
             <div class="plan-item">
               <div>
-                <strong style="font-size:0.9rem;">{course.courseKey.split(' - ')[0]}</strong>
-                <span style="font-size:0.85rem;color:var(--grey-70);margin-left:4px;">{course.courseName}</span>
-                <span class="tier-badge {tierBadgeClass(course.tier)}" style="margin-left:6px;">{tierLabel(course.tier)}</span>
+                <strong style="font-size:0.9rem;">{course.label}</strong>
+                <span style="font-size:0.85rem;color:var(--grey-70);margin-left:4px;">{course.name}</span>
+                {#if countsAs}
+                  <span class="tier-badge tier-track" style="margin-left:6px;">{countsAs}</span>
+                {/if}
               </div>
-              <button class="plan-remove" on:click={() => removeFromPlan(course.courseKey)} title="Remove">&times;</button>
+              {#if !course.required}
+                <button class="plan-remove" on:click={() => removeFromPlan(course)} title="Remove" aria-label="Remove {course.label}">&times;</button>
+              {/if}
             </div>
           {/each}
 
           <div class="plan-actions">
             <button class="btn btn-primary" on:click={printPlan}>Print Plan</button>
-            <button class="btn btn-secondary" on:click={() => planCourses = planCourses.filter(c => c.required)}>Clear All</button>
+            <button class="btn btn-secondary" on:click={clearPlan}>Clear All</button>
           </div>
         </div>
 

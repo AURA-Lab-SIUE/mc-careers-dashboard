@@ -108,12 +108,33 @@ a:hover { text-decoration-thickness: 2px; }
   box-shadow: 0 2px 8px rgba(0,0,0,0.08);
 }
 
-.card-clickable {
+.card-toggle {
+  display: block;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: none;
   cursor: pointer;
 }
 
-.card-clickable:hover {
-  border-color: var(--accent);
+.card-toggle:hover { text-decoration: underline; }
+
+/* The outline shows on every control. Headings that receive focus from script
+   are not controls, so they show none. */
+:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 2px; }
+.tab:focus-visible { outline-offset: -3px; }
+:is(h2, h3, p)[tabindex="-1"]:focus { outline: none; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* Select / Input */
@@ -177,8 +198,6 @@ a:hover { text-decoration-thickness: 2px; }
   text-transform: uppercase;
 }
 
-.tier-intro { background: var(--grey-10); color: var(--grey-70); }
-.tier-intermediate { background: #fff3e0; color: #e65100; }
 .tier-advanced { background: var(--accent-light); color: var(--accent-dark); }
 .tier-track { background: #e8eaf6; color: #283593; }
 
@@ -305,12 +324,18 @@ a:hover { text-decoration-thickness: 2px; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  width: 100%;
   padding: 10px 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: none;
   border-bottom: 1px solid var(--grey-10);
   cursor: pointer;
 }
 
-.career-match:hover { background: var(--grey-05); margin: 0 -16px; padding: 10px 16px; }
+.career-match:hover { background: var(--grey-05); }
 .career-match:last-child { border-bottom: none; }
 
 /* My Plan */

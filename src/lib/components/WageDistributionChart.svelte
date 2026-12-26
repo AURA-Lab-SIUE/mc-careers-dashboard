@@ -7,6 +7,18 @@
    */
   export let wageData: { AREA_TITLE: string; A_MEDIAN: string }[] = [];
 
+  // The same numbers as the chart, for the label and the table under it.
+  $: rows = wageData
+    .map(d => ({ state: d.AREA_TITLE, wage: +d.A_MEDIAN.replace(/,/g, '') }))
+    .filter(d => !isNaN(d.wage))
+    .sort((a, b) => b.wage - a.wage);
+  $: illinois = rows.find(d => d.state === 'Illinois');
+  const money = (n: number) => '$' + n.toLocaleString('en-US');
+  $: summary = rows.length
+    ? `Median salaries by state run from ${money(rows[rows.length - 1].wage)} (${rows[rows.length - 1].state}) to ${money(rows[0].wage)} (${rows[0].state}).` +
+      (illinois ? ` Illinois is ${money(illinois.wage)}.` : '')
+    : '';
+
   let container: HTMLDivElement;
   let width = 0;
   const height = 200;
@@ -102,7 +114,7 @@
       .attr('cx', d => x(d.wage))
       .attr('cy', centerY)
       .attr('r', 3)
-      .attr('fill', d => d.state === 'Illinois' ? 'black' : 'gray')
+      .attr('fill', d => d.state === 'Illinois' ? 'currentColor' : 'gray')
       .append('title')
       .text(d => `${d.state}: $${d3.format(',')(d.wage)}`);
 
@@ -116,7 +128,7 @@
         .attr('y', centerY - yScale(maxDensity) - 5)
         .attr('text-anchor', 'middle')
         .attr('font-size', '10px')
-        .attr('fill', 'black')
+        .attr('fill', 'currentColor')
         .text(label);
 
       svg.append('line')
@@ -124,7 +136,7 @@
         .attr('y1', centerY - yScale(maxDensity) - 3)
         .attr('x2', ix)
         .attr('y2', centerY - 1)
-        .attr('stroke', 'black')
+        .attr('stroke', 'currentColor')
         .attr('stroke-width', 1);
     }
 
@@ -150,7 +162,18 @@
   }
 </script>
 
-<div class="chart-container" bind:this={container}></div>
+<div class="chart-container" role="img" aria-label={summary} bind:this={container}></div>
+{#if rows.length}
+  <details>
+    <summary>Salary in every state, as a table</summary>
+    <table>
+      <thead><tr><th scope="col">State</th><th scope="col">Median salary</th></tr></thead>
+      <tbody>
+        {#each rows as r}<tr><th scope="row">{r.state}</th><td>{money(r.wage)}</td></tr>{/each}
+      </tbody>
+    </table>
+  </details>
+{/if}
 
 <style>
   .chart-container {
@@ -165,4 +188,10 @@
   div {
     margin-top: 1rem;
   }
+  details { margin-top: 8px; font-size: 0.85rem; }
+  summary { cursor: pointer; }
+  table { margin-top: 8px; border-collapse: collapse; }
+  th, td { padding: 4px 16px 4px 0; text-align: left; border-bottom: 1px solid var(--grey-10); }
+  tbody th { font-weight: 400; }
+  td { font-variant-numeric: tabular-nums; }
 </style>
