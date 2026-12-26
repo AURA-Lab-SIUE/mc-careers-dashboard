@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { CATALOGS } from '../src/lib/requirements.ts';
-import { addChosen, buildPlan, countsLabel, courseFrom, placeCourses, planLabel, removeChosen, requiredCourses, roleLabel } from '../src/lib/plan.ts';
+import Papa from 'papaparse';
+import { CATALOGS, REQUIREMENT_SOURCES } from '../src/lib/requirements.ts';
+import { addChosen, buildPlan, countsLabel, courseFrom, placeCourses, planHours, planLabel, removeChosen, requiredCourses, roleLabel } from '../src/lib/plan.ts';
 
 const NOW = '2026-27 or later';
 const LAST = 'Fall 2025 to Spring 2026';
@@ -112,8 +113,56 @@ test('before a year is chosen, the plan holds only the chosen courses', () => {
 });
 
 // Every course the site can recommend, from the same file the page reads.
-const ALL = readFileSync(new URL('../static/data/courses_merged.csv', import.meta.url), 'utf8')
-  .split('\n').map((line) => line.split(',')[0]).filter((id) => /^MC\d/.test(id));
+const ROWS = Papa.parse(readFileSync(new URL('../static/data/courses_merged.csv', import.meta.url), 'utf8').trim(), { header: true }).data;
+const ALL = ROWS.map((r) => r.Course_ID);
+
+// SIUE's own course listing, read on the date in the file.
+const SIUE = JSON.parse(readFileSync(new URL('./siue-mc-courses.json', import.meta.url), 'utf8')).courses;
+
+test('every course row has the title and hours SIUE lists', () => {
+  for (const r of ROWS) assert.deepEqual([r.Title, r.Credits], SIUE[r.Course_ID], r.Course_ID);
+  // MC 425 is on no requirement list and has no ratings, so the course file does not carry it.
+  assert.deepEqual(Object.keys(SIUE).filter((id) => !ALL.includes(id)), ['MC425']);
+});
+
+test('the requirement lists use the same titles as the course file', () => {
+  const titles = Object.fromEntries(ROWS.map((r) => [r.Course_ID, r.Title]));
+  for (const year of [NOW, LAST]) for (const track of TRACKS) {
+    for (const c of requiredCourses(CATALOGS[year][track])) {
+      // A name may add a note in parentheses after the title.
+      if (c.id.startsWith('MC')) assert.equal(c.name.split(' (')[0], titles[c.id], c.id);
+    }
+  }
+});
+
+test('the tier and tracks in the course file follow the 2026-27 requirements', () => {
+  const short = { 'Advertising & Strategic Media': 'strategic', Journalism: 'journalism', 'Media Production': 'production' };
+  const reqs = TRACKS.map((t) => [short[t], CATALOGS[NOW][t]]);
+  const has = (list, id) => list.some((c) => c.id === id);
+  for (const { Course_ID: id, Tier, Counts_For } of ROWS) {
+    const core = reqs.every(([, q]) => has(q.core, id));
+    const middle = reqs[0][1].intermediate.options.includes(id);
+    const required = reqs.some(([, q]) => has(q.trackRequired, id));
+    const on = reqs.filter(([, q]) => middle || has(q.trackRequired, id) || q.electiveOptions.includes(id)).map(([s]) => s).sort();
+    const tier = core ? (id < 'MC300' ? 'intro_core' : 'advanced_core')
+      : middle ? 'intermediate_core' : required ? 'track_required' : on.length ? 'track_elective' : 'elective';
+    assert.deepEqual([Tier, Counts_For], [tier, core ? 'all' : on.join('|') || 'elective'], id);
+  }
+});
+
+test('plan hours add up, and a course with a range of hours gives a range', () => {
+  const credits = Object.fromEntries(ROWS.map((r) => [r.Course_ID, r.Credits]));
+  const req = CATALOGS[NOW]['Advertising & Strategic Media'];
+  assert.equal(planHours(buildPlan(req, []), credits), '33');
+  assert.equal(planHours(buildPlan(req, pickAll([421, 495])), credits), '37 to 40');
+  assert.equal(planHours(buildPlan(CATALOGS[LAST].Journalism, []), credits), '30');
+});
+
+test('each year names where its requirements come from', () => {
+  assert.deepEqual(Object.keys(REQUIREMENT_SOURCES), Object.keys(CATALOGS));
+  // The 2025-26 lists are the department's checksheet, so the page must not call them the catalog.
+  assert.match(REQUIREMENT_SOURCES[LAST].text, /checksheet/);
+});
 
 for (const track of TRACKS) for (const year of [NOW, LAST]) {
   test(`${track}, ${year}: Browse Careers and the plan say the same about every course`, () => {

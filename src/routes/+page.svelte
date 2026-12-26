@@ -2,8 +2,8 @@
   import type { PageData } from './$types';
   import WageDistributionChart from '$lib/components/WageDistributionChart.svelte';
   import { onMount, tick } from 'svelte';
-  import { CATALOGS, CATALOG_KEYS, type TrackRequirements } from '$lib/requirements';
-  import { addChosen, buildPlan, countsLabel, courseFrom, placeCourses, planLabel, removeChosen, roleLabel, type PlanCourse } from '$lib/plan';
+  import { CATALOGS, CATALOG_KEYS, REQUIREMENT_SOURCES, type TrackRequirements } from '$lib/requirements';
+  import { addChosen, buildPlan, countsLabel, courseFrom, placeCourses, planHours, planLabel, removeChosen, roleLabel, type PlanCourse } from '$lib/plan';
 
   export let data: PageData;
   const {
@@ -246,13 +246,14 @@
   $: surveyResults = (() => {
     if (!surveyComplete) return [];
 
-    const scores = new Map<string, { score: number; track: string }>();
+    const scores = new Map<string, { title: string; score: number; track: string }>();
     const seen = new Set<string>();
 
     occupations.forEach((o: any) => {
       const base = getBaseTitle(o['Title - Alt']);
-      if (seen.has(base)) return;
-      seen.add(base);
+      const key = `${base}|${o.Track}`;
+      if (seen.has(key)) return;
+      seen.add(key);
 
       let score = 0;
       const track = o.Track.toLowerCase();
@@ -325,11 +326,10 @@
       if (surveyAnswers.environment === 'corporate' && track.includes('strategic')) score += 1;
       if (surveyAnswers.environment === 'freelance' && track.includes('production')) score += 1;
 
-      if (score > 0) scores.set(base, { score, track: o.Track });
+      if (score > 0) scores.set(key, { title: base, score, track: o.Track });
     });
 
-    return Array.from(scores.entries())
-      .map(([title, data]) => ({ title, ...data }))
+    return Array.from(scores.values())
       .filter((r: any) => isPlannable(r.title))
       .sort((a, b) => b.score - a.score)
       .slice(0, 8);
@@ -410,6 +410,8 @@
   // Course lookup
   const courseMap: Map<string, any> = new Map(courses.map((c: any) => [c.Course_ID, c]));
 
+  const creditsById: Record<string, string> = Object.fromEntries(courses.map((c: any) => [c.Course_ID, c.Credits]));
+
   // Unique base occupation titles from occupations.csv (for career dropdown)
   function getBaseTitle(titleAlt: string): string {
     const dash = titleAlt.indexOf(' - ');
@@ -424,10 +426,12 @@
     const groups = new Map<string, CareerGroup>();
     occupations.forEach((o: any) => {
       const base = getBaseTitle(o['Title - Alt']);
-      if (!groups.has(base)) {
-        groups.set(base, { baseTitle: base, occCode: o.OCC_CODE, track: o.Track, variants: [] });
+      // One career can belong to several tracks, each with its own job titles.
+      const key = `${base}|${o.Track}`;
+      if (!groups.has(key)) {
+        groups.set(key, { baseTitle: base, occCode: o.OCC_CODE, track: o.Track, variants: [] });
       }
-      groups.get(base)!.variants.push(o);
+      groups.get(key)!.variants.push(o);
     });
     return Array.from(groups.values());
   })();
@@ -547,10 +551,11 @@
       .filter((o: any) => {
         const wage = occCodeWages.get(o.OCC_CODE);
         const base = getBaseTitle(o['Title - Alt']);
-        if (seen.has(base)) return false;
+        const key = `${base}|${o.Track}`;
+        if (seen.has(key)) return false;
         if (!wage || wage < salaryMin) return false;
         if (!isPlannable(base)) return false;
-        seen.add(base);
+        seen.add(key);
         return true;
       })
       .map((o: any) => ({
@@ -717,7 +722,7 @@
 
         {#each surveyResults as result, i}
           <button type="button" class="career-match" on:click={() => selectCareerFromBrowse(
-            occupations.find((o) => getBaseTitle(o['Title - Alt']) === result.title)?.['Title - Alt'] || result.title,
+            occupations.find((o) => getBaseTitle(o['Title - Alt']) === result.title && o.Track === result.track)?.['Title - Alt'] || result.title,
             result.track
           )}>
             <span>
@@ -946,12 +951,12 @@
         </div>
       {:else}
         <p role="status" style="font-size:0.8rem;color:var(--grey-50);margin-bottom:12px;">
-          {salaryFilteredCareers.length} career{salaryFilteredCareers.length === 1 ? '' : 's'} with Illinois median salary at or above {formatWage(salaryMin)}
+          {salaryFilteredCareers.length} result{salaryFilteredCareers.length === 1 ? '' : 's'} with Illinois median salary at or above {formatWage(salaryMin)}
         </p>
         {#each salaryFilteredCareers as career}
           <button type="button" class="career-match" on:click={() => {
             // Find first variant of this base title
-            const firstVariant = occupations.find((o) => getBaseTitle(o['Title - Alt']) === career.title);
+            const firstVariant = occupations.find((o) => getBaseTitle(o['Title - Alt']) === career.title && o.Track === career.track);
             if (firstVariant) selectCareerFromBrowse(firstVariant['Title - Alt'], career.track);
           }}>
             <span>
@@ -998,7 +1003,7 @@
           </p>
         {:else if !selectedTrack}
           <p style="font-size:0.85rem;color:var(--grey-70);">
-            Choose your professional track on the Browse Careers tab and your required courses will
+            Choose your professional track on the Explore tab and your required courses will
             be listed here. Requirements do not depend on which career you pick.
           </p>
         {:else}
@@ -1015,7 +1020,7 @@
               {/if}
             </strong>
             <p style="font-size:0.82rem;margin:6px 0 0;color:var(--grey-70);">
-              The required courses above are filled in for you. This track asks for
+              The required courses are filled in for you. This track asks for
               {electivesNeeded} elective{electivesNeeded === 1 ? '' : 's'}, and you have chosen
               {placed.electives.size}.
               {#if requirements.electiveNote}
@@ -1044,7 +1049,7 @@
             <h3 style="font-size:0.9rem;margin-top:14px;">Intermediate Core, choose {requirements.intermediate.choose}</h3>
             <p style="font-size:0.8rem;color:var(--grey-70);margin:4px 0 0;">
               {intermediateLeft === 0 ? 'Chosen.' : 'Choose ' + intermediateLeft + ' more.'}
-              From MC 301, 327, 331, 332, 333, 334 or 342. {requirements.intermediate.note}
+              From MC 301, 327, 331, 332, 333, 334, or 342. {requirements.intermediate.note}
             </p>
           {/if}
 
@@ -1079,19 +1084,13 @@
           {/each}
           <p style="font-size:0.8rem;color:var(--grey-70);margin-top:8px;">{requirements.electiveRule}</p>
           <p style="font-size:0.78rem;color:var(--grey-70);margin-top:10px;border-top:1px solid var(--grey-20);padding-top:8px;">
-            Requirements here are read from the catalog for <strong>{selectedCatalog}</strong> and do not depend
-            on the career you pick. They can differ by catalog year, and this is a planning aid
-            rather than a degree audit:
+            {REQUIREMENT_SOURCES[selectedCatalog].text}
+            <a href={REQUIREMENT_SOURCES[selectedCatalog].url} rel="noopener" target="_blank">{REQUIREMENT_SOURCES[selectedCatalog].link}</a>.
+            This page is a planning aid, not a degree audit:
             <a href="https://degreeworks.siue.edu/Dashboard" rel="noopener" target="_blank">DegreeWorks</a>
-            is the record, and your advisor settles anything the two disagree about. Credit hours are
-            deliberately not totaled here, because MC 451 counts toward two slots at once and the
-            sheets do not say whether a statistics substitute does the same.
-          </p>
-
-          <p style="font-size:0.78rem;color:var(--grey-50);margin-top:12px;border-top:1px solid var(--grey-10);padding-top:8px;">
-            This list follows the Fall 2025 catalog and later. Requirements follow the catalog term you
-            began under, and there is no published list of the differences, so if you entered before
-            Fall 2025 treat this as a starting point and confirm with an academic advisor.
+            is the record, and your advisor settles anything the two disagree about. The hours below
+            add up the courses in your plan. They are not the hours you still need.
+            {#if requirements.methodsSlot}They leave out the research and analysis requirement.{/if}
           </p>
         {/if}
       </div>
@@ -1105,7 +1104,7 @@
           <h2 id="my-plan" tabindex="-1">My Course Plan</h2>
           <p style="font-size:0.8rem;color:var(--grey-50);">
             {planCourses.length} course{planCourses.length === 1 ? '' : 's'} selected &middot;
-            {planCourses.length * 3} credit hours
+            {planHours(planCourses, creditsById)} credit hours
           </p>
 
           {#each planCourses as course (course.id)}

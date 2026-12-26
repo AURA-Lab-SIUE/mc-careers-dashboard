@@ -378,11 +378,11 @@ a:hover { text-decoration-thickness: 2px; }
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--accent-dark);
   color: var(--white);
 }
 
-.btn-primary:hover { background: var(--accent-dark); }
+.btn-primary:hover { filter: brightness(0.9); }
 
 .btn-secondary {
   background: var(--grey-10);
